@@ -4,15 +4,17 @@ import argparse
 import getpass
 import json
 import logging
+import os
 import sys
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
+import bcrypt
 from mcp.server.mcpserver import MCPServer
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from costco_mcp_server.auth import CostcoAuth, list_accounts, get_default_account
+from costco_mcp_server.auth import CostcoAuth, _check_account, list_accounts, get_default_account
 from costco_mcp_server.api import CostcoAPI
 
 # Must log to stderr to avoid corrupting MCP stdio transport
@@ -224,6 +226,52 @@ def lookup_products(item_numbers: str, warehouse_number: str = "847", account: s
 async def health(_request: Request) -> JSONResponse:
     """Liveness check that never contacts Costco."""
     return JSONResponse({"status": "ok"})
+
+
+def _verify_upload_auth(request: Request) -> JSONResponse | None:
+    password_hash = os.environ.get("PASSWORD_HASH", "").strip()
+    if not password_hash:
+        return JSONResponse({"error": "session upload endpoint is disabled"}, status_code=404)
+    header = request.headers.get("authorization", "").strip()
+    scheme, _, token = header.partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    try:
+        valid = bcrypt.checkpw(token.strip().encode("utf-8"), password_hash.encode("utf-8"))
+    except ValueError:
+        valid = False
+    if not valid:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    return None
+
+
+@mcp.custom_route("/session", methods=["POST"])
+async def upload_session(request: Request) -> JSONResponse:
+    """Accept a Costco refresh token from the browser extension (gated by PASSWORD_HASH)."""
+    if auth_err := _verify_upload_auth(request):
+        return auth_err
+
+    try:
+        payload = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid JSON payload"}, status_code=400)
+    if not isinstance(payload, dict):
+        return JSONResponse({"error": "JSON object expected"}, status_code=400)
+
+    account = str(payload.get("account") or get_default_account() or "default").strip()
+    refresh_token = str(payload.get("refresh_token") or "").strip()
+    if not refresh_token:
+        return JSONResponse({"error": "refresh_token is required"}, status_code=400)
+    try:
+        _check_account(account)
+    except ValueError as err:
+        return JSONResponse({"error": str(err)}, status_code=400)
+
+    auth = CostcoAuth(account)
+    auth.save_refresh_token(refresh_token)
+    _apis.pop(account, None)
+    logger.info("Updated Costco refresh token for account '%s' via /session", account)
+    return JSONResponse({"account": account, "verified": False})
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
