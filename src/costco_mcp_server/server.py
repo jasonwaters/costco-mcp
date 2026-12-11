@@ -274,6 +274,14 @@ async def upload_session(request: Request) -> JSONResponse:
     return JSONResponse({"account": account, "verified": False})
 
 
+@mcp.custom_route("/session/status", methods=["GET"])
+async def session_status(request: Request) -> JSONResponse:
+    """List saved Costco account names without exposing tokens."""
+    if auth_err := _verify_upload_auth(request):
+        return auth_err
+    return JSONResponse({"accounts": [{"account": name} for name in list_accounts()]})
+
+
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Costco MCP Server")
     parser.add_argument("--setup", action="store_true", help="Show multi-account setup instructions")
