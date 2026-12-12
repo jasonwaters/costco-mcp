@@ -157,6 +157,15 @@ def _refresh_tokens(refresh_token: str) -> dict:
     return resp.json()
 
 
+def verify_refresh_token(refresh_token: str) -> tuple[str, str]:
+    """Exchange a refresh token with Costco B2C and return (persisted_refresh_token, id_token)."""
+    refreshed = _refresh_tokens(refresh_token)
+    id_token = refreshed.get("id_token")
+    if not id_token:
+        raise ValueError("Costco token response missing id_token")
+    return refreshed.get("refresh_token") or refresh_token, id_token
+
+
 def _migrate_legacy() -> None:
     """Migrate single-account auth.json to the multi-account structure."""
     if not LEGACY_AUTH_FILE.exists():
@@ -280,9 +289,15 @@ class CostcoAuth:
         return self._id_token
 
     def save_refresh_token(self, refresh_token: str) -> None:
+        self.save_tokens(refresh_token, id_token=None)
+
+    def save_tokens(self, refresh_token: str, id_token: str | None = None) -> None:
         self._refresh_token = refresh_token
-        self._id_token = None
-        self._save({"refresh_token": refresh_token})
+        self._id_token = id_token
+        payload: dict[str, str] = {"refresh_token": refresh_token}
+        if id_token:
+            payload["id_token"] = id_token
+        self._save(payload)
 
         # Register account in config
         config = _load_config()

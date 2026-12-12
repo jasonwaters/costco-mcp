@@ -9,12 +9,19 @@ import sys
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
+import anyio
 import bcrypt
 from mcp.server.mcpserver import MCPServer
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from costco_mcp_server.auth import CostcoAuth, _check_account, list_accounts, get_default_account
+from costco_mcp_server.auth import (
+    CostcoAuth,
+    _check_account,
+    get_default_account,
+    list_accounts,
+    verify_refresh_token,
+)
 from costco_mcp_server.api import CostcoAPI
 
 # Must log to stderr to avoid corrupting MCP stdio transport
@@ -267,11 +274,24 @@ async def upload_session(request: Request) -> JSONResponse:
     except ValueError as err:
         return JSONResponse({"error": str(err)}, status_code=400)
 
+    verify = payload.get("verify", True) is not False
+    id_token: str | None = None
+    persisted_refresh_token = refresh_token
+
+    if verify:
+        try:
+            persisted_refresh_token, id_token = await anyio.to_thread.run_sync(verify_refresh_token, refresh_token)
+        except Exception as err:
+            return JSONResponse(
+                {"error": f"not saved, Costco refused the refresh token: {err}"},
+                status_code=422,
+            )
+
     auth = CostcoAuth(account)
-    auth.save_refresh_token(refresh_token)
+    auth.save_tokens(persisted_refresh_token, id_token=id_token)
     _apis.pop(account, None)
-    logger.info("Updated Costco refresh token for account '%s' via /session", account)
-    return JSONResponse({"account": account, "verified": False})
+    logger.info("Updated Costco refresh token for account '%s' via /session (verified=%s)", account, verify)
+    return JSONResponse({"account": account, "verified": verify})
 
 
 @mcp.custom_route("/session/status", methods=["GET"])
